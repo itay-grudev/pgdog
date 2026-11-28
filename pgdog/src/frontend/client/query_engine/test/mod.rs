@@ -19,6 +19,7 @@ mod extended;
 mod extended_anonymous;
 mod extended_transaction;
 mod fatal_error;
+mod force_reload;
 mod graceful_disconnect;
 mod graceful_shutdown;
 mod idle_in_transaction_recovery;

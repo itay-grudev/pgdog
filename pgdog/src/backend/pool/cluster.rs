@@ -11,6 +11,7 @@ use pgdog_config::{
 use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
+use crate::backend::databases;
 use crate::backend::schema::SchemaCache;
 use crate::backend::server::ServerRequest;
 use crate::{
@@ -423,7 +424,7 @@ impl Cluster {
             canonical_oids,
             read_only,
             failover_signal,
-            cancellation_token: Default::default(),
+            cancellation_token: databases::termination_token(),
             auth_type,
         }
     }
