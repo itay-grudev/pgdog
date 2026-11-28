@@ -18,6 +18,7 @@ use pgdog_config::{
 use std::collections::HashMap;
 use std::ops::Deref;
 use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
 use crate::backend::replication::ShardedSchemas;
@@ -45,6 +46,9 @@ use to_user::ToUser;
 static DATABASES: Lazy<ArcSwap<Databases>> =
     Lazy::new(|| ArcSwap::from_pointee(Databases::default()));
 static LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+// Parent of every cluster's cancellation token, including clusters that an earlier
+// reload replaced and clients are still on. `FORCE_RELOAD` cancels and replaces it.
+static TERMINATION: Lazy<Mutex<CancellationToken>> = Lazy::new(Default::default);
 
 /// Sync databases during modification.
 pub(crate) fn lock() -> MutexGuard<'static, RawMutex, ()> {
@@ -156,12 +160,22 @@ pub(crate) async fn cancel_all(database: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Cancellation token for a new `Cluster`: a child of the one `FORCE_RELOAD` cancels.
+pub(crate) fn termination_token() -> CancellationToken {
+    TERMINATION.lock().child_token()
+}
+
 /// Terminates all active connections on all `Pool`s.
 pub(crate) fn terminate_active_connections() {
     databases()
         .all()
         .values()
         .for_each(Cluster::terminate_active_connections);
+
+    // Clients can still be on clusters that an earlier reload replaced.
+    // Those are no longer in `databases()`, so cancel the parent of all cluster tokens.
+    let token = std::mem::replace(&mut *TERMINATION.lock(), CancellationToken::new());
+    token.cancel();
 }
 
 /// Re-create pools from config.
@@ -177,14 +191,15 @@ pub(crate) fn reload(force: bool) -> Result<(), Error> {
     // Load config from disk.
     let old_config = config();
     let new_config = load(&old_config.config_path, &old_config.users_path)?;
-    let databases = from_config(&new_config);
 
-    // Terminate after checking config for validity.
+    // Terminate after checking config for validity, and before creating
+    // the new clusters, so their tokens aren't the ones being cancelled.
     if force {
         terminate_active_connections();
     }
 
     // Replace databases.
+    let databases = from_config(&new_config);
     replace_databases(databases, true)?;
 
     // Reload TLS connectors.
