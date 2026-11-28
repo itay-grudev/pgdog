@@ -417,3 +417,39 @@ async fn test_force_reload() {
         }
     }
 }
+
+/// FORCE_RELOAD terminates clients that are still on pools replaced by an earlier
+/// RELOAD or RECONNECT, not only clients on the current pools.
+#[tokio::test]
+#[serial]
+async fn test_force_reload_after_reload() {
+    let admin = admin_sqlx().await;
+
+    for earlier in ["RELOAD", "RECONNECT"] {
+        let connections = connections_sqlx().await; // [pgdog, pgdog_sharded]
+        let mut transaction = connections[1].begin().await.unwrap();
+        let mut idle = connections[0].acquire().await.unwrap();
+
+        sqlx::raw_sql("SELECT * FROM sharded")
+            .fetch_all(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::raw_sql("SELECT 1").execute(&mut *idle).await.unwrap();
+
+        // Neither client sends anything between this and FORCE_RELOAD.
+        admin.execute(earlier).await.unwrap();
+        admin.execute("FORCE_RELOAD").await.unwrap();
+
+        let err = sqlx::raw_sql("COMMIT")
+            .execute(&mut *transaction)
+            .await
+            .unwrap_err();
+        assert_admin_termination(&err);
+
+        let err = sqlx::raw_sql("SELECT 1")
+            .execute(&mut *idle)
+            .await
+            .unwrap_err();
+        assert_admin_termination(&err);
+    }
+}
